@@ -30,7 +30,8 @@ export const audioService = {
     materiaId: number,
     titulo: string,
     fechaClase?: string,
-    onUploadProgress?: (percent: number) => void
+    onUploadProgress?: (percent: number) => void,
+    soloTranscripcion = false
   ): Promise<Nota> {
     const performUpload = async () => {
       const formData = new FormData()
@@ -39,6 +40,9 @@ export const audioService = {
       formData.append('titulo', titulo)
       if (fechaClase) {
         formData.append('fecha_clase', fechaClase)
+      }
+      if (soloTranscripcion) {
+        formData.append('solo_transcripcion', 'true')
       }
 
       return api.post<Nota>('/notas/audio/upload', formData, {

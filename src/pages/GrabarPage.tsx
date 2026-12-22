@@ -46,6 +46,9 @@ export function GrabarPage() {
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [uploadProgress, setUploadProgress] = useState<number>(0)
   const [loadingSharedAudio, setLoadingSharedAudio] = useState(false)
+  const [soloTranscripcion, setSoloTranscripcion] = useState(false)
+  const [extractProgress, setExtractProgress] = useState<number | null>(null)
+  const extractAbortRef = useRef<AbortController | null>(null)
   
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
   const chunksRef = useRef<Blob[]>([])
@@ -132,7 +135,7 @@ export function GrabarPage() {
       
       const nota = await audioService.uploadAudio(audioFile, materiaId, titulo, fechaClase || undefined, (percent) => {
         setUploadProgress(percent)
-      })
+      }, soloTranscripcion)
       return nota
     },
     onSuccess: (nota) => {
@@ -156,7 +159,7 @@ export function GrabarPage() {
         const progressMsg = st.message ? `${pct}% — ${st.message}` : `${pct}%`
         update(notifId, { message: progressMsg, progress: pct })
         if (st.status === 'done') {
-          update(notifId, { type: 'success', title: '✅ Procesado', message: 'Resumen listo', persistent: true })
+          update(notifId, { type: 'success', title: '✅ Procesado', message: soloTranscripcion ? 'Transcripción lista' : 'Resumen listo', persistent: true })
           processingTracker.remove(nota.id)
           setTimeout(() => dismiss(notifId), 30000)
         }
@@ -164,7 +167,7 @@ export function GrabarPage() {
 
       success(
         '✨ Audio enviado correctamente', 
-        'El procesamiento con IA comenzará automáticamente. El progreso se muestra en la esquina inferior derecha.'
+        `${soloTranscripcion ? 'La transcripción' : 'El procesamiento con IA'} comenzará automáticamente. El progreso se muestra en la esquina inferior derecha.`
       )
 
       // Reset form for another upload
@@ -204,11 +207,33 @@ export function GrabarPage() {
     return mins.toString().padStart(2, '0') + ':' + secs.toString().padStart(2, '0')
   }
 
-  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
-    if (file) {
+    if (!file) return
+
+    const isMp4Video = file.type === 'video/mp4' || (!file.type && /\.mp4$/i.test(file.name))
+    if (!isMp4Video) {
       setAudioFile(file)
       setState('ready')
+      return
+    }
+
+    // Solo se sube el audio: un video de varios GB queda en unas decenas de MB
+    const controller = new AbortController()
+    extractAbortRef.current = controller
+    setExtractProgress(0)
+    try {
+      const { extractMp4Audio } = await import('@/lib/extractMp4Audio')
+      const audio = await extractMp4Audio(file, setExtractProgress, controller.signal)
+      if (controller.signal.aborted) return
+      setAudioFile(audio)
+      setState('ready')
+    } catch (err) {
+      if (controller.signal.aborted) return
+      console.error('Error extrayendo audio del MP4:', err)
+      error('No se pudo leer el video', 'El MP4 está dañado o su audio no es compatible. Prueba con otro archivo.')
+    } finally {
+      setExtractProgress(null)
     }
   }
 
@@ -336,11 +361,13 @@ export function GrabarPage() {
     setFechaClase(new Date().toISOString().split('T')[0])
     setUploadError(null)
     setUploadProgress(0)
+    setSoloTranscripcion(false)
   }
 
   // Limpiar timer al desmontar
   useEffect(() => {
     return () => {
+      extractAbortRef.current?.abort()
       if (timerRef.current) {
         clearInterval(timerRef.current)
       }
@@ -371,6 +398,17 @@ export function GrabarPage() {
                 <p className="text-lg font-medium mt-4">Recibiendo audio compartido...</p>
                 <p className="text-muted-foreground">Preparando archivo para subir</p>
               </>
+            ) : extractProgress !== null ? (
+              <>
+                <div className="h-24 w-24 rounded-full bg-primary/10 flex items-center justify-center">
+                  <Loader2 className="h-10 w-10 text-primary animate-spin" />
+                </div>
+                <p className="text-lg font-medium mt-4">Extrayendo audio del video... {extractProgress}%</p>
+                <p className="text-muted-foreground">El video no se sube, solo su audio</p>
+                <Button variant="ghost" className="mt-2" onClick={() => extractAbortRef.current?.abort()}>
+                  Cancelar
+                </Button>
+              </>
             ) : state === 'recording' ? (
               <>
                 <div className="relative">
@@ -399,7 +437,9 @@ export function GrabarPage() {
                     </div>
                   </div>
                 )}
-                <p className="text-muted-foreground">El procesamiento con IA comenzará automáticamente</p>
+                <p className="text-muted-foreground">
+                  {soloTranscripcion ? 'La transcripción' : 'El procesamiento con IA'} comenzará automáticamente
+                </p>
                 <p className="text-xs text-muted-foreground mt-2">
                   La interfaz permanece activa mientras se procesa
                 </p>
@@ -427,12 +467,12 @@ export function GrabarPage() {
                       <Mic className="h-10 w-10 text-primary" />
                     </button>
                     <p className="text-lg font-medium mt-4">Toca para grabar</p>
-                    <p className="text-muted-foreground">o sube un archivo de audio</p>
+                    <p className="text-muted-foreground">o sube un archivo de audio o video MP4</p>
                     <label className="mt-4 cursor-pointer flex items-center gap-2 text-primary hover:underline">
                       <Upload className="h-4 w-4" />
                       <input
                         type="file"
-                        accept="audio/*"
+                        accept="audio/*,video/mp4,.mp4"
                         className="hidden"
                         onChange={handleFileUpload}
                       />
@@ -491,6 +531,18 @@ export function GrabarPage() {
                 className="mt-1"
               />
             </div>
+            <label className="flex items-start gap-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={soloTranscripcion}
+                onChange={(e) => setSoloTranscripcion(e.target.checked)}
+                className="mt-1 h-4 w-4 accent-primary"
+              />
+              <span className="text-sm">
+                <span className="font-medium">Solo transcripción</span>
+                <span className="block text-muted-foreground">Guarda el texto tal cual, sin resumen de IA</span>
+              </span>
+            </label>
             <Button 
               className="w-full" 
               onClick={() => uploadAudio.mutate()}
@@ -503,13 +555,15 @@ export function GrabarPage() {
                 </>
               ) : (
                 <>
-                  <Sparkles className="h-4 w-4 mr-2" />
-                  Procesar con IA
+                  {soloTranscripcion ? <FileText className="h-4 w-4 mr-2" /> : <Sparkles className="h-4 w-4 mr-2" />}
+                  {soloTranscripcion ? 'Transcribir' : 'Procesar con IA'}
                 </>
               )}
             </Button>
             <p className="text-xs text-muted-foreground text-center">
-              El audio será transcrito y se generará un resumen automáticamente.
+              {soloTranscripcion
+                ? 'El audio será transcrito y guardado sin pasar por la IA.'
+                : 'El audio será transcrito y se generará un resumen automáticamente.'}
               <br />
               <span className="text-primary">Podrás seguir usando la app mientras se procesa.</span>
             </p>
